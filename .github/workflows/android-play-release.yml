@@ -1,0 +1,248 @@
+name: Android · Play release
+
+# Reusable: call it from an app's workflow that runs on v<versionName>-<versionCode>-<track> tags for a
+# testing track (internal, alpha or beta), e.g. v1.0.1-3-alpha. It builds the release bundle with that
+# version, signs it with the upload key and uploads it to that track, with the annotated tag's message
+# as the release notes. Production tags go to android-play-promote.yml. See docs/android-play.md.
+# Any other tag fails in `parse` with a clear error, so a mistyped track never runs silently.
+
+on:
+  workflow_call:
+    inputs:
+      app-id:
+        description: Play package name, e.g. com.zc.bakamitai
+        type: string
+        required: true
+      module:
+        description: Gradle module that builds the app
+        type: string
+        default: app
+      variant:
+        description: Variant to bundle, as in :<module>:bundle<Variant>
+        type: string
+        default: productionRelease
+      test-task:
+        description: Gradle task(s) run before the bundle, space-separated; empty to skip
+        type: string
+        default: testDevelopmentDebugUnitTest
+      java-version:
+        description: JDK for Gradle (match gradle/gradle-daemon-jvm.properties so Gradle doesn't download one)
+        type: string
+        default: "25"
+      environment:
+        description: Environment that holds the secrets; give it a deployment rule for these tags only
+        type: string
+        default: google-play
+      release-notes-locale:
+        description: Play listing language the release notes go up as
+        type: string
+        default: en-US
+    # Pass them by name from the caller, even if they live only in the environment. They stay optional
+    # here and are checked when used, so a missing one fails with a message naming it.
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON:
+        description: The Play service account's JSON key
+        required: false
+      UPLOAD_KEYSTORE_BASE64:
+        description: The upload keystore, base64-encoded
+        required: false
+      UPLOAD_KEYSTORE_PASSWORD:
+        description: Upload keystore password
+        required: false
+      UPLOAD_KEY_ALIAS:
+        description: Upload key alias
+        required: false
+      UPLOAD_KEY_PASSWORD:
+        description: Upload key password
+        required: false
+    outputs:
+      track:
+        description: internal, alpha or beta
+        value: ${{ jobs.parse.outputs.track }}
+      version-name:
+        description: versionName from the tag
+        value: ${{ jobs.parse.outputs.version_name }}
+      version-code:
+        description: versionCode from the tag
+        value: ${{ jobs.parse.outputs.version_code }}
+
+permissions: {}
+
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      track: ${{ steps.tag.outputs.track }}
+      version_name: ${{ steps.tag.outputs.version_name }}
+      version_code: ${{ steps.tag.outputs.version_code }}
+    steps:
+      - name: Read the tag
+        id: tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::Play releases run on tag pushes; this run is on the $GITHUB_REF_TYPE '$GITHUB_REF_NAME'"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" == *-production ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is a production tag: those are promoted by android-play-promote.yml. Leave -production tags out of this caller's trigger."
+            exit 1
+          fi
+          re='^v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]{0,9})-(internal|alpha|beta)$'
+          if [[ ! "$GITHUB_REF_NAME" =~ $re ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not v<x.y.z>-<versionCode>-<internal|alpha|beta>, e.g. v1.0.1-3-alpha"
+            exit 1
+          fi
+          if (( BASH_REMATCH[2] > 2100000000 )); then
+            echo "::error::versionCode ${BASH_REMATCH[2]} is above Play's limit (2100000000)"
+            exit 1
+          fi
+          {
+            echo "version_name=${BASH_REMATCH[1]}"
+            echo "version_code=${BASH_REMATCH[2]}"
+            echo "track=${BASH_REMATCH[3]}"
+          } >> "$GITHUB_OUTPUT"
+
+  upload:
+    needs: parse
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the Play and upload-key secrets.
+    environment: ${{ inputs.environment }}
+    # Play edits on one app must not overlap: shared with android-play-promote.yml. Per app, and in the
+    # caller's repository.
+    concurrency:
+      group: android-play-${{ inputs.app-id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      APP_ID: ${{ inputs.app-id }}
+      MODULE: ${{ inputs.module }}
+      VARIANT: ${{ inputs.variant }}
+      TEST_TASK: ${{ inputs.test-task }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      NOTES_LOCALE: ${{ inputs.release-notes-locale }}
+      TRACK: ${{ needs.parse.outputs.track }}
+      VERSION_NAME: ${{ needs.parse.outputs.version_name }}
+      VERSION_CODE: ${{ needs.parse.outputs.version_code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The annotated tag's whole message is Play's "What's new" (at most 500 characters), written where
+      # fastlane looks for this version's notes: <metadata_path>/<locale>/changelogs/<versionCode>.txt.
+      # Read through the API: it works for private repositories without keeping git credentials, and
+      # returns the message as written (git's %(contents:subject) would join the first paragraph's lines).
+      - name: Release notes from the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=""
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")
+          if [ "$(jq -r .object.type <<<"$ref")" = tag ]; then
+            notes=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<<"$ref")" --jq .message \
+              | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d')
+          fi
+          [ -n "$notes" ] || notes="Bug fixes and improvements."
+          if (( ${#notes} > 500 )); then
+            echo "::error::Release notes are ${#notes} characters; Play allows 500."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/metadata/$NOTES_LOCALE/changelogs"
+          printf '%s\n' "$notes" > "$RUNNER_TEMP/metadata/$NOTES_LOCALE/changelogs/$VERSION_CODE.txt"
+          { echo "### Release notes"; echo; echo "$notes"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Decode the upload keystore
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+        run: |
+          [ -n "$UPLOAD_KEYSTORE_BASE64" ] || { echo "::error::UPLOAD_KEYSTORE_BASE64 is empty: set it on the '$ENVIRONMENT' environment and pass it from the calling workflow"; exit 1; }
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+
+      # The upload key goes in through AGP's own android.injected.signing.* properties, so the app's build
+      # script needs no signing config for it.
+      - name: Test and build the bundle
+        env:
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: |
+          for name in UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_ALIAS UPLOAD_KEY_PASSWORD; do
+            [ -n "${!name}" ] || { echo "::error::$name is empty: set it on the '$ENVIRONMENT' environment and pass it from the calling workflow"; exit 1; }
+          done
+          chmod +x ./gradlew
+          # productionRelease → :app:bundleProductionRelease
+          first=$(printf %s "${VARIANT:0:1}" | tr '[:lower:]' '[:upper:]')
+          # $TEST_TASK is unquoted on purpose: empty passes no task, several tasks split on spaces.
+          # shellcheck disable=SC2086
+          ./gradlew $TEST_TASK ":$MODULE:bundle${first}${VARIANT:1}" \
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="$VERSION_NAME" \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/upload.jks" \
+            -Pandroid.injected.signing.store.password="$UPLOAD_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$UPLOAD_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$UPLOAD_KEY_PASSWORD" \
+            --stacktrace
+
+      # Finds the outputs whatever the module's archivesName, and fails on an unsigned bundle.
+      - name: Find the bundle and check it is signed
+        run: |
+          aab=$(find "$MODULE/build/outputs/bundle/$VARIANT" -name '*.aab' | head -n 1)
+          [ -n "$aab" ] || { echo "::error::No .aab in $MODULE/build/outputs/bundle/$VARIANT"; exit 1; }
+          jarsigner -verify "$aab" | grep -q "jar verified" \
+            || { echo "::error::$aab is not signed: check the android.injected.signing.* properties"; exit 1; }
+          mapping="$MODULE/build/outputs/mapping/$VARIANT/mapping.txt"
+          [ -f "$mapping" ] || mapping="" # no R8, no mapping
+          { echo "AAB=$aab"; echo "MAPPING=$mapping"; } >> "$GITHUB_ENV"
+
+      - name: Keep the bundle and mapping
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.app-id }}-${{ needs.parse.outputs.version_name }}-${{ needs.parse.outputs.version_code }}
+          path: |
+            ${{ env.AAB }}
+            ${{ env.MAPPING }}
+          retention-days: 30
+
+      - name: Set up fastlane
+        uses: zahichemaly/github-workflows/actions/setup-fastlane@v1
+
+      - name: Write the Play service account key
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          [ -n "$PLAY_SERVICE_ACCOUNT_JSON" ] || { echo "::error::PLAY_SERVICE_ACCOUNT_JSON is empty: set it on the '$ENVIRONMENT' environment and pass it from the calling workflow"; exit 1; }
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/play-service-account.json"
+          echo "PLAY_KEY=$RUNNER_TEMP/play-service-account.json" >> "$GITHUB_ENV"
+
+      # Only the bundle, its mapping and this version's notes go up: the skip flags keep fastlane away
+      # from the store listing, which it would otherwise sync from the metadata folder.
+      - name: Upload to Google Play
+        run: >-
+          bundle exec fastlane supply
+          --package_name "$APP_ID"
+          --json_key "$PLAY_KEY"
+          --track "$TRACK"
+          --aab "$AAB"
+          ${MAPPING:+--mapping "$MAPPING"}
+          --release_status completed
+          --metadata_path "$RUNNER_TEMP/metadata"
+          --skip_upload_metadata true
+          --skip_upload_images true
+          --skip_upload_screenshots true
+
+      - name: Summary
+        run: echo "Built and published $APP_ID $VERSION_NAME ($VERSION_CODE) to $TRACK." >> "$GITHUB_STEP_SUMMARY"

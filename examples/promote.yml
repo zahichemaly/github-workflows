@@ -1,0 +1,26 @@
+# Copy to <app>/.github/workflows/promote.yml and set app-id. Every other input is optional and shown with
+# its default: change what differs for the app, or delete the line to follow the default.
+name: Play promote
+
+# Push v<versionName>-<versionCode>-production, e.g. v2.0.1-6-production: promotes the build Alpha has
+# with that version code to production, release notes included. Nothing is built, the app isn't checked
+# out, and only the Play key is used. If Alpha doesn't have that build, the run fails and nothing changes.
+# See https://github.com/zahichemaly/github-workflows/blob/main/docs/android-play.md
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+-[0-9]+-production"
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    uses: zahichemaly/github-workflows/.github/workflows/android-play-promote.yml@v1
+    with:
+      app-id: com.example.app  # required: Play package name
+      promote-from: alpha      # the track whose build is promoted
+      environment: google-play # environment that holds the Play key
+    # Only the Play key: promotion never sees the upload-key secrets.
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}

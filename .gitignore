@@ -1,0 +1,5 @@
+.DS_Store
+
+# Bundler, when fastlane is installed locally from actions/setup-fastlane
+.bundle/
+vendor/bundle/

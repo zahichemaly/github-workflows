@@ -1,0 +1,108 @@
+name: Android · Play promote
+
+# Reusable: call it from an app's workflow that runs on v<versionName>-<versionCode>-production tags,
+# e.g. v1.0.1-3-production. It promotes the build <promote-from> (Alpha by default) has with that version
+# code to production, release notes included. Nothing is built, the app isn't checked out, and only the
+# Play key is used. See docs/android-play.md.
+
+on:
+  workflow_call:
+    inputs:
+      app-id:
+        description: Play package name, e.g. com.zc.bakamitai
+        type: string
+        required: true
+      promote-from:
+        description: Track whose build is promoted to production
+        type: string
+        default: alpha
+      environment:
+        description: Environment that holds the Play key; give it a deployment rule for these tags only
+        type: string
+        default: google-play
+    # Pass it by name from the caller, even if it lives only in the environment. It stays optional here
+    # and is checked when used, so a missing one fails with a message naming it.
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON:
+        description: The Play service account's JSON key
+        required: false
+    outputs:
+      version-name:
+        description: versionName from the tag
+        value: ${{ jobs.promote.outputs.version_name }}
+      version-code:
+        description: versionCode from the tag
+        value: ${{ jobs.promote.outputs.version_code }}
+
+permissions: {}
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds the Play key.
+    environment: ${{ inputs.environment }}
+    # Play edits on one app must not overlap: shared with android-play-release.yml. Per app, and in the
+    # caller's repository.
+    concurrency:
+      group: android-play-${{ inputs.app-id }}
+      cancel-in-progress: false
+    permissions: {}
+    outputs:
+      version_name: ${{ steps.tag.outputs.version_name }}
+      version_code: ${{ steps.tag.outputs.version_code }}
+    env:
+      APP_ID: ${{ inputs.app-id }}
+      PROMOTE_FROM: ${{ inputs.promote-from }}
+      ENVIRONMENT: ${{ inputs.environment }}
+    steps:
+      - name: Read the tag
+        id: tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::Play promotions run on tag pushes; this run is on the $GITHUB_REF_TYPE '$GITHUB_REF_NAME'"
+            exit 1
+          fi
+          re='^v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]{0,9})-production$'
+          if [[ ! "$GITHUB_REF_NAME" =~ $re ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not v<x.y.z>-<versionCode>-production, e.g. v1.0.1-3-production"
+            exit 1
+          fi
+          {
+            echo "version_name=${BASH_REMATCH[1]}"
+            echo "version_code=${BASH_REMATCH[2]}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "VERSION_NAME=${BASH_REMATCH[1]}"
+            echo "VERSION_CODE=${BASH_REMATCH[2]}"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up fastlane
+        uses: zahichemaly/github-workflows/actions/setup-fastlane@v1
+
+      - name: Write the Play service account key
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          [ -n "$PLAY_SERVICE_ACCOUNT_JSON" ] || { echo "::error::PLAY_SERVICE_ACCOUNT_JSON is empty: set it on the '$ENVIRONMENT' environment and pass it from the calling workflow"; exit 1; }
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/play-service-account.json"
+          echo "PLAY_KEY=$RUNNER_TEMP/play-service-account.json" >> "$GITHUB_ENV"
+
+      # fastlane takes <promote-from>'s release with this version code (notes included) to production as
+      # a completed release, and fails without changing anything if that track doesn't have it. The skip
+      # flags keep it away from the store listing and from production's changelogs.
+      - name: Promote to production
+        run: >-
+          bundle exec fastlane supply
+          --package_name "$APP_ID"
+          --json_key "$PLAY_KEY"
+          --track "$PROMOTE_FROM"
+          --track_promote_to production
+          --version_code "$VERSION_CODE"
+          --skip_upload_metadata true
+          --skip_upload_changelogs true
+          --skip_upload_images true
+          --skip_upload_screenshots true
+
+      - name: Summary
+        run: echo "Promoted $APP_ID $VERSION_NAME ($VERSION_CODE) from $PROMOTE_FROM to production." >> "$GITHUB_STEP_SUMMARY"

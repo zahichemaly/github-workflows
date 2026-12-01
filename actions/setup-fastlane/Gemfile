@@ -1,0 +1,5 @@
+source "https://rubygems.org"
+
+# fastlane for the Google Play uploads and promotions in .github/workflows/android-play.yml.
+# Gemfile.lock pins it and every transitive gem; Dependabot (bundler) bumps both.
+gem "fastlane", "~> 2.242"

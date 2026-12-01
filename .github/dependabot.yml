@@ -1,0 +1,30 @@
+version: 2
+updates:
+  # Third-party actions pinned by SHA, in the workflows and in the composite actions.
+  # This repository's own references (…/actions/setup-fastlane@v1) are bumped by hand on a new major.
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/actions/*"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps(actions)"
+
+  # fastlane and its gems (actions/setup-fastlane/Gemfile.lock).
+  - package-ecosystem: bundler
+    directory: "/actions/setup-fastlane"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      fastlane:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps(fastlane)"

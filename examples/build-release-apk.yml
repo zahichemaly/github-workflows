@@ -1,0 +1,38 @@
+# Copy to <app>/.github/workflows/build-release-apk.yml. Every input in `with:` is optional; the fixed ones
+# are shown with their defaults: change what differs for the app, or delete the line to follow the default.
+# Keep this filename once it has run: the APK's versionCode is the run number, which is per workflow file
+# and restarts at 1 when the file is renamed.
+name: Build & Release APK
+
+# Manual only: run it from the Actions tab ("Run workflow").
+# See https://github.com/zahichemaly/github-workflows/blob/main/docs/android-github-release.md
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Release notes (markdown)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark the release as a pre-release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write # create the tag and the release; the called workflow can't raise this
+    uses: zahichemaly/github-workflows/.github/workflows/android-github-release.yml@v1
+    with:
+      module: app                        # the APK is looked up under <module>/build/outputs/apk
+      task: assembleDevelopmentRelease   # Gradle task that assembles the APK
+      java-version: "25"                 # match gradle/gradle-daemon-jvm.properties
+      version-code-from-run-number: true # passes -PversionCode=<run number>
+      tag-prefix: dev-release            # tag and title: <prefix>-<run number>-<yyyymmdd>-<short sha>
+      release-notes: ${{ inputs.release_notes }} # empty for GitHub's generated notes
+      prerelease: ${{ inputs.prerelease }}

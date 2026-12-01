@@ -1,0 +1,37 @@
+# Copy to <app>/.github/workflows/play.yml and set app-id. Every other input is optional and shown with
+# its default: change what differs for the app, or delete the line to follow the default.
+name: Play release
+
+# Push v<versionName>-<versionCode>-<track> for a testing track, e.g. v2.0.1-6-alpha: builds the release
+# bundle with that version, signs it with the upload key and uploads it to that track, with the annotated
+# tag's message as the release notes. Production tags go to promote.yml.
+# Every v<x.y.z>-<code>-<track> tag except production triggers this, so a mistyped track (v2.0.1-6-alhpa)
+# fails with a clear error instead of running nothing.
+# See https://github.com/zahichemaly/github-workflows/blob/main/docs/android-play.md
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+-[0-9]+-*"
+      - "!v[0-9]+.[0-9]+.[0-9]+-[0-9]+-production"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: zahichemaly/github-workflows/.github/workflows/android-play-release.yml@v1
+    with:
+      app-id: com.example.app                 # required: Play package name
+      module: app                             # Gradle module that builds the app
+      variant: productionRelease              # builds :<module>:bundle<Variant>
+      test-task: testDevelopmentDebugUnitTest # Gradle task(s) run first, space-separated; "" to skip
+      java-version: "25"                      # match gradle/gradle-daemon-jvm.properties
+      environment: google-play                # environment that holds the secrets below
+      release-notes-locale: en-US             # the Play listing's default language
+    # Secrets on that environment, passed by name.
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+      UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+      UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
+      UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}

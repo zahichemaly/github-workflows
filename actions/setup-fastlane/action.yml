@@ -1,0 +1,28 @@
+name: Set up fastlane
+description: >-
+  Installs Ruby and fastlane at the versions in this action's own Gemfile.lock (gems cached between
+  runs), and points Bundler at that Gemfile, so `bundle exec fastlane …` works from any directory.
+  The calling repository needs no Gemfile.
+
+inputs:
+  ruby-version:
+    description: Ruby version for ruby/setup-ruby
+    required: false
+    default: "3.4"
+
+runs:
+  using: composite
+  steps:
+    # working-directory makes setup-ruby read this action's Gemfile and Gemfile.lock, and install
+    # and cache the gems under this action's folder (vendor/bundle).
+    - name: Set up Ruby and the locked gems
+      uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+      with:
+        ruby-version: ${{ inputs.ruby-version }}
+        bundler-cache: true
+        working-directory: ${{ github.action_path }}
+
+    # Bundler finds its settings (path, deployment) next to the Gemfile, so this one variable is enough.
+    - name: Point Bundler at this Gemfile
+      shell: bash
+      run: echo "BUNDLE_GEMFILE=$GITHUB_ACTION_PATH/Gemfile" >> "$GITHUB_ENV"

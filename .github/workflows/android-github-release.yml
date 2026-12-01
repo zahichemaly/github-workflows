@@ -1,0 +1,121 @@
+name: Android · GitHub release
+
+# Reusable: builds a release APK (by default developmentRelease, signed by the app's own build config)
+# and publishes it as a GitHub release on the calling repository. See docs/android-github-release.md.
+# The calling job must grant `contents: write`: a called workflow can't raise its permissions.
+
+on:
+  workflow_call:
+    inputs:
+      module:
+        description: Gradle module that builds the app; the APK is looked up under <module>/build/outputs/apk
+        type: string
+        default: app
+      task:
+        description: Gradle task that assembles the APK
+        type: string
+        default: assembleDevelopmentRelease
+      java-version:
+        description: JDK for Gradle (match gradle/gradle-daemon-jvm.properties so Gradle doesn't download one)
+        type: string
+        default: "25"
+      version-code-from-run-number:
+        description: Pass -PversionCode=<run number>, so each build's versionCode is above the previous one
+        type: boolean
+        default: true
+      release-notes:
+        description: Release notes (markdown); empty for GitHub's generated notes
+        type: string
+        default: ""
+      prerelease:
+        description: Mark the release as a pre-release
+        type: boolean
+        default: true
+      tag-prefix:
+        description: The release tag is <prefix>-<run number>-<yyyymmdd>-<short sha>
+        type: string
+        default: dev-release
+    outputs:
+      tag:
+        description: The release's tag
+        value: ${{ jobs.release.outputs.tag }}
+      release-url:
+        description: The release's page
+        value: ${{ jobs.release.outputs.release_url }}
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Never two builds of the same ref at once.
+    concurrency:
+      group: android-github-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # create the tag and the release
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release_url: ${{ steps.release.outputs.url }}
+    env:
+      MODULE: ${{ inputs.module }}
+      TASK: ${{ inputs.task }}
+      VERSION_CODE_FROM_RUN_NUMBER: ${{ inputs.version-code-from-run-number }}
+      TAG_PREFIX: ${{ inputs.tag-prefix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+
+      # Writes the cache from any branch: this is run by hand, usually from a non-default branch.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: false
+
+      - name: Build the APK
+        run: |
+          chmod +x ./gradlew
+          args=()
+          # The run number is per calling workflow file: renaming that file restarts it at 1.
+          [ "$VERSION_CODE_FROM_RUN_NUMBER" = true ] && args+=(-PversionCode="$GITHUB_RUN_NUMBER")
+          ./gradlew "$TASK" "${args[@]}" --stacktrace
+
+      # A fresh runner builds only this variant, so there must be exactly one APK.
+      - name: Find the APK and name the tag
+        id: meta
+        run: |
+          apks=$(find "$MODULE/build/outputs/apk" -type f -name '*.apk' 2>/dev/null || true)
+          count=$(grep -c . <<<"$apks" || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Expected one APK under $MODULE/build/outputs/apk, found $count"
+            find "$MODULE/build/outputs" -type f || true
+            exit 1
+          fi
+          echo "apk_path=$apks" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_PREFIX}-${GITHUB_RUN_NUMBER}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # gh is on the runner: it creates the tag on this commit, the release and the APK asset in one call.
+      - name: Publish the GitHub release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK: ${{ steps.meta.outputs.apk_path }}
+          NOTES: ${{ inputs.release-notes }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG")
+          if [ -n "$NOTES" ]; then args+=(--notes "$NOTES"); else args+=(--generate-notes); fi
+          [ "$PRERELEASE" = true ] && args+=(--prerelease)
+          url=$(gh release create "$TAG" "$APK" "${args[@]}")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Published [$TAG]($url)." >> "$GITHUB_STEP_SUMMARY"

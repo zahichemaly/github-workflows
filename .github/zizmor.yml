@@ -1,0 +1,14 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # This repository's own actions and workflows: the major tag, by design (docs/releasing.md).
+        "zahichemaly/*": ref-pin
+        # Everything else: a full commit SHA.
+        "*": hash-pin
+
+  # setup-fastlane writes one fixed value to GITHUB_ENV: the path of its own Gemfile. Nothing from an
+  # input or an event reaches it.
+  github-env:
+    ignore:
+      - action.yml
